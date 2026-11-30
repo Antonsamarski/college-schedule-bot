@@ -1,7 +1,12 @@
 import { timingSafeEqual } from 'node:crypto';
+import { Api } from 'grammy';
 import { query } from '../lib/db.js';
 import { buildTodayDigest, buildTomorrowDigest } from '../lib/digest.js';
 import { nowInTimezone, minutesOf } from '../lib/time.js';
+import { getGroup } from '../lib/schedule.js';
+import { featureState, listBetaTesters } from '../lib/features.js';
+import { sendScheduleWidget } from '../lib/scheduleWidget.js';
+import { isTelegramAdmin } from '../lib/admins.js';
 import { backgroundSync } from '../lib/ssaaSync.js';
 import { runBroadcast } from '../lib/broadcast.js';
 import { clearLegacyPins } from '../lib/live.js';
@@ -91,6 +96,63 @@ async function sendMaxDigest(to, text) {
   }
 }
 
+let telegramApi;
+function widgetApi() {
+  if (!telegramApi) telegramApi = new Api(process.env.BOT_TOKEN);
+  return telegramApi;
+}
+
+/** Текст без HTML — для caption: в подписи к виджету разметка не разбирается. */
+function plainText(html) {
+  return String(html ?? '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/(blockquote|p|div)>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
+    .replace(/&#39;/g, "'").replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+// Кому доступен виджет: 'all', Set(telegram_id) для беты или null — выключен.
+// Считаем один раз на тик, чтобы не дёргать базу на каждого подписчика.
+let widgetAudience;
+async function widgetAudienceFor() {
+  if (widgetAudience !== undefined) return widgetAudience;
+  const state = await featureState('schedule_widget');
+  if (state === 'off') widgetAudience = null;
+  else if (state === 'all') widgetAudience = 'all';
+  else widgetAudience = new Set((await listBetaTesters())
+    .filter((tester) => tester.platform === 'telegram')
+    .map((tester) => Number(tester.user_id)));
+  return widgetAudience;
+}
+
+/**
+ * Утренняя/вечерняя рассылка виджетом: расписание живёт внутри сообщения, а в
+ * caption лежит обычный текст — его показывают приложения без поддержки
+ * виджетов. null — виджет не отправился, тогда уходит обычное сообщение.
+ */
+async function tryWidgetDigest(sub, chatId, kind, text) {
+  if ((sub.platform || 'telegram') !== 'telegram') return null;
+  try {
+    const audience = await widgetAudienceFor();
+    if (!audience) return null;
+    if (audience !== 'all' && !audience.has(Number(sub.telegram_id)) && !isTelegramAdmin(sub.telegram_id)) return null;
+    const group = await getGroup(sub.group_id);
+    if (!group) return null;
+    const message = await sendScheduleWidget(widgetApi(), chatId, sub, group, null, {
+      route: kind === 'evening' ? 'n' : 't',
+      caption: plainText(text).slice(0, 1000) || 'Расписание',
+    });
+    return message ? { ok: true, messageId: message.message_id } : null;
+  } catch (error) {
+    console.error('widget digest failed:', error.message);
+    return null;
+  }
+}
+
 /**
  * Чтобы чат не засорялся: новая рассылка заменяет предыдущую — старую
  * удаляем (Telegram разрешает боту удалять свои сообщения в течение 48 часов).
@@ -124,7 +186,8 @@ async function processSubscriber(sub, opts) {
 
       try {
         const text = kind === 'evening' ? await buildTomorrowDigest(sub) : await buildTodayDigest(sub);
-        const result = platform === 'max' ? await sendMaxDigest(maxTo, text) : await sendTelegramMessage(chatId, text);
+        const widget = logTable === 'sent_log' ? await tryWidgetDigest(sub, chatId, kind, text) : null;
+        const result = widget || (platform === 'max' ? await sendMaxDigest(maxTo, text) : await sendTelegramMessage(chatId, text));
         if (result.ok) {
           sent++;
           if (result.messageId) await replacePreviousDigest(sub, opts, result.messageId);
@@ -173,6 +236,7 @@ export default async function handler(req, res) {
   }
 
   const startedAt = Date.now();
+  widgetAudience = undefined;
   await loadEmojiPack(async (name) => {
     const r = await tg('getStickerSet', { name });
     const data = await r.json();

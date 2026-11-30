@@ -5,20 +5,40 @@ import { runInNewContext } from 'node:vm';
 import { createBot } from '../lib/bot.js';
 import { getPool } from '../lib/db.js';
 import { clearFlagCache } from '../lib/features.js';
-import { scheduleDayData, subscribeScheduleWidgets } from '../lib/scheduleWidget.js';
+import { scheduleDayData, scheduleWeekData, subscribeScheduleWidgets } from '../lib/scheduleWidget.js';
 import { SCHEDULE_WIDGET_HTML } from '../lib/scheduleWidgetHtml.js';
 
-test('widget payload is bounded, with controls for days larger than one page', () => {
+const clock = { isToday: true, nowMin: 8 * 60 + 30, sentAt: 1_764_500_000_000 };
+
+test('widget HTML fits Telegram limits and a day fits into chat_data', () => {
   const long = '"\\🧪'.repeat(200);
-  const lesson = { subject: long, teacher: long, room: long, lesson_type: long, time_start: '08:00', time_end: '09:30' };
-  const data = { route: 't', title: 'Понедельник, 23 ноября', group: long, empty: 'Пар нет.', lessons: [lesson, lesson, lesson] };
-  assert.ok(deflateSync(SCHEDULE_WIDGET_HTML, { level: 9 }).length <= 4096);
-  assert.ok(Buffer.byteLength(JSON.stringify(scheduleDayData({ ...data, page: 0 }))) <= 1024);
+  const lesson = { subject: long, teacher: long, room: long, time_start: '08:00', time_end: '09:30', subgroup: 1 };
+  const lessons = Array.from({ length: 13 }, () => lesson);
+  const data = {
+    route: 't', title: 'Сегодня · Пн, 23 ноября', group: long, empty: 'Пар нет.',
+    lessons, clock, showSubgroup: true,
+  };
+  assert.ok(Buffer.byteLength(SCHEDULE_WIDGET_HTML) <= 32_768);
+  assert.ok(deflateSync(SCHEDULE_WIDGET_HTML, { level: 9 }).length <= 4_096);
+
+  const first = scheduleDayData({ ...data, page: 0 });
+  assert.ok(Buffer.byteLength(JSON.stringify(first)) <= 1024);
+  assert.equal(first.pg, 3);
+  assert.equal(first.l.length, 6);
+  assert.match(first.l[0][2], /…$/);
+
   const second = scheduleDayData({ ...data, page: 1 });
-  assert.equal(second.page, 1);
-  assert.equal(second.pages, 2);
-  assert.equal(second.lessons.length, 1);
-  assert.match(second.lessons[0][1], /…$/);
+  assert.equal(second.p, 1);
+  assert.equal(second.l.length, 6);
+  const last = scheduleDayData({ ...data, page: 9 });
+  assert.equal(last.p, 2);
+  assert.equal(last.l.length, 1);
+
+  const week = scheduleWeekData({
+    route: 'w', title: 'Неделя · 23.11–29.11', group: long, clock,
+    days: ['Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб', 'Вс'].map((d, i) => [`${d} 2${i}.11`, i]),
+  });
+  assert.ok(Buffer.byteLength(JSON.stringify(week)) <= 1024);
 });
 
 test('webhook subscription preserves the URL and existing update types', async () => {
@@ -49,7 +69,7 @@ test('widget query receives beta schedule only from the requesting private chat'
     if (statement.includes('FROM users')) return { rows: [{ group_id: 7, timezone: 'Europe/Samara', subgroup: null }] };
     if (statement.includes('FROM groups')) return { rows: [{ id: 7, name: 'Группа 7' }] };
     if (statement.includes('FROM terms')) return { rows: [{ id: 8, date_start: '2026-09-01' }] };
-    if (statement.includes('FROM lessons')) return { rows: [{ subject: 'Механика', time_start: '08:00' }] };
+    if (statement.includes('FROM lessons')) return { rows: [{ subject: 'Механика', time_start: '08:00', time_end: '09:30' }] };
     throw new Error('Unexpected query');
   });
   clearFlagCache();
@@ -70,52 +90,72 @@ test('widget query receives beta schedule only from the requesting private chat'
   });
   const event = { id: 'query', from: { id: 42 }, chat: { type: 'private', id: 42 }, message_id: 7 };
   await bot.handleUpdate({ update_id: 1, widget_query: { ...event, data: 'schedule:t:0' } });
-  assert.match(answers[0].error, /беты/);
+  assert.match(answers[0].err, /беты/);
   assert.equal(sql.some((statement) => statement.includes('FROM users')), false);
   betaAllowed = true;
   await bot.handleUpdate({ update_id: 2, widget_query: { ...event, data: 'schedule:w' } });
-  assert.equal(answers[1].days.length, 7);
+  assert.equal(answers[1].d.length, 7);
+  assert.equal(answers[1].r, 'w');
   await bot.handleUpdate({ update_id: 3, widget_query: { ...event, data: 'schedule:d0:0' } });
-  assert.equal(answers[2].lessons[0][1], 'Механика');
+  assert.equal(answers[2].l[0][2], 'Механика');
   await bot.handleUpdate({ update_id: 4, widget_query: { ...event, chat: { type: 'group', id: -1 }, data: 'schedule:t:0' } });
-  assert.match(answers[3].error, /личном чате/);
+  assert.match(answers[3].err, /личном чате/);
 });
 
 test('HTML switches from today to week, a weekday and the next page', async () => {
   class Element {
-    children = [];
+    constructor() { this.children = []; this.text = ''; this.hidden = false; this.className = ''; this.handlers = {}; }
     set textContent(value) { this.text = value; this.children = []; }
-    appendChild(element) { this.children.push(element); }
-    addEventListener(event, handler) { this[event] = handler; }
-    removeAttribute() {}
-    setAttribute() {}
+    get textContent() { return this.text; }
+    appendChild(element) { this.children.push(element); return element; }
+    addEventListener(type, handler) { this.handlers[type] = handler; }
+    click() { if (this.handlers.click) this.handlers.click(); }
   }
-  const elements = Object.fromEntries('today tomorrow week title group schedule pages previous next status'.split(' ').map((id) => [id, new Element()]));
-  const empty = { route: 't', title: 'Сегодня', group: 'Группа', lessons: [], empty: 'Пар нет', page: 0, pages: 0 };
+  const ids = 't n w back title sub live list days empty pager page prev next'.split(' ');
+  const elements = Object.fromEntries(ids.map((id) => [id, new Element()]));
+  const empty = {
+    v: 2, r: 't', t: 'Сегодня', g: 'Группа', y: 1, n: 510, s: Date.now(),
+    l: [], e: 'Пар нет', p: 0, pg: 1,
+  };
+  const day = {
+    ...empty, r: 'd0', t: 'Пн, 23 ноября', p: 0, pg: 2,
+    l: [['08:00', '09:30', 'Механика', 'Иванов И.И.', 'ауд. 305', '']],
+  };
+  const week = {
+    v: 2, r: 'w', t: 'Неделя', g: 'Группа', y: 1, n: 510, s: Date.now(),
+    d: [['Пн 23.11', 3], ['Вт 24.11', 0]],
+  };
   const requests = [];
   const api = {
     chatData: JSON.stringify(empty),
     ready() {},
     async request(action) {
       requests.push(action);
-      const data = action === 'schedule:w'
-        ? { route: 'w', title: 'Неделя', group: 'Группа', days: [['Пн 23.11', 3]] }
-        : { ...empty, route: 'd0', page: Number(action.at(-1)), pages: 2, lessons: [['08:00', 'Механика']] };
+      const data = action === 'schedule:w' ? week : { ...day, p: Number(action.split(':')[2] || 0) };
       return { result: JSON.stringify(data) };
     },
   };
   const document = { getElementById: (id) => elements[id], createElement: () => new Element() };
-  runInNewContext(SCHEDULE_WIDGET_HTML.match(/<script>([\s\S]+)<\/script>/)[1], { TelegramWidget: api, document });
+  runInNewContext(SCHEDULE_WIDGET_HTML.match(/<script>([\s\S]+)<\/script>/)[1], {
+    window: { TelegramWidget: api }, document, setInterval: () => 0,
+  });
   const settle = () => new Promise(setImmediate);
-  elements.week.click();
+
+  elements.w.click();
   await settle();
   assert.equal(elements.title.text, 'Неделя');
-  elements.schedule.children[0].children[0].click();
+  assert.equal(elements.days.hidden, false);
+  assert.equal(elements.live.text, 'На неделе 3 пары');
+  assert.equal(elements.days.children[0].children[2].text, '3 пары');
+  assert.equal(elements.days.children[1].handlers.click !== undefined, true);
+
+  elements.days.children[0].click();
   await settle();
+  assert.equal(elements.list.children[0].children[1].children[0].text, 'Механика');
   elements.next.click();
   await settle();
-  assert.deepEqual(requests, ['schedule:w', 'schedule:d0:0', 'schedule:d0:1']);
-  assert.equal(elements.schedule.children.at(-1).text, '2 / 2');
+  assert.deepEqual(requests, ['schedule:w', 'schedule:d0', 'schedule:d0:1']);
+  assert.equal(elements.page.text, '2 / 2');
 });
 
 test('beta panel opens, switches tabs and edits the same Telegram message', async (t) => {
