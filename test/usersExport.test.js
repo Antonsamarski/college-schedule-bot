@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { courseGroups, groupShort, renderPeople, userLine } from '../lib/usersExport.js';
+import { courseGroups, groupShort, renderPeoplePage, textBuilder } from '../lib/usersExport.js';
 
 const row = (over = {}) => ({
   telegram_id: 42, username: 'student', platform: 'telegram', subgroup: null,
@@ -33,23 +33,36 @@ test('group button drops the course already shown in the header', () => {
 });
 
 test('user line: nick copies on tap, profile opens by id', () => {
-  assert.equal(userLine(row()), '<code>@student</code> <a href="tg://user?id=42">👤</a>');
-  assert.equal(
-    userLine(row({ username: null, telegram_id: 777 })),
-    '<code>777</code> <a href="tg://user?id=777">👤</a>',
-  );
-  assert.equal(userLine(row({ username: 'max_user', platform: 'max' })), '<code>@max_user</code>');
-  assert.equal(
-    userLine(row({ username: 'a<b>&c' })),
-    '<code>@a&lt;b&gt;&amp;c</code> <a href="tg://user?id=42">👤</a>',
-  );
+  const profiles = new Map([[2, { id: 2, is_bot: false, first_name: 'Иван' }]]);
+  const page = renderPeoplePage([
+    row({ telegram_id: 1, username: 'one' }),
+    row({ telegram_id: 2, username: null }),
+    row({ telegram_id: 3, username: null }),
+    row({ telegram_id: 4, username: 'maxnick', platform: 'max' }),
+  ], profiles);
+
+  assert.equal(page.text, '@one 👤\n2 👤\n3\n@maxnick');
+  assert.deepEqual(page.entities, [
+    { offset: 0, length: 4, type: 'code' },
+    { offset: 5, length: 2, type: 'text_link', url: 'https://t.me/one' },
+    { offset: 8, length: 1, type: 'code' },
+    { offset: 10, length: 2, type: 'text_mention', user: { id: 2, is_bot: false, first_name: 'Иван' } },
+    { offset: 13, length: 1, type: 'code' },
+    { offset: 15, length: 8, type: 'code' },
+  ]);
+  assert.deepEqual(renderPeoplePage([]), { text: 'Пока никого.', entities: [] });
 });
 
-test('people are split into pages of 25', () => {
-  const rows = Array.from({ length: 26 }, (_, i) => row({ telegram_id: 100 + i, username: `u${i}` }));
-  const pages = renderPeople(rows);
-  assert.equal(pages.length, 2);
-  assert.equal(pages[0].split('\n').length, 25);
-  assert.match(pages[1], /@u25/);
-  assert.deepEqual(renderPeople([]), ['Пока никого.']);
+test('builder shifts block entities and keeps bold headings', () => {
+  const page = renderPeoplePage([row({ telegram_id: 1, username: 'one' })]);
+  const built = textBuilder()
+    .add('👥 ')
+    .add('Группа', { type: 'bold' })
+    .add('\n')
+    .block(page)
+    .done();
+  assert.equal(built.text, '👥 Группа\n@one 👤');
+  assert.deepEqual(built.entities[0], { offset: 3, length: 6, type: 'bold' });
+  assert.equal(built.entities[1].offset, 10);
+  assert.equal(built.entities[2].offset, 15);
 });
