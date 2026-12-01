@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { courseSummary, usersCsv } from '../lib/usersExport.js';
+import { courseSummary, usersCsv, userLine, renderUserPages } from '../lib/usersExport.js';
 
 const row = (over = {}) => ({
   telegram_id: 42, username: 'student', platform: 'telegram', subgroup: null,
@@ -38,4 +38,37 @@ test('summary counts users per course, groups and users without username', () =>
     ['10 курс', 1, 1, 0],
     ['Без курса', 1, 0, 0],
   ]);
+});
+
+test('user line: nick copies on tap, profile opens by id', () => {
+  assert.equal(
+    userLine(row()),
+    '<code>@student</code> <a href="tg://user?id=42">👤</a>',
+  );
+  assert.equal(
+    userLine(row({ username: null, telegram_id: 777 })),
+    '<code>777</code> <a href="tg://user?id=777">👤</a>',
+  );
+  assert.equal(
+    userLine(row({ username: 'max_user', platform: 'max' })),
+    '<code>@max_user</code>',
+  );
+  assert.equal(
+    userLine(row({ username: 'a<b>&c' })),
+    '<code>@a&lt;b&gt;&amp;c</code> <a href="tg://user?id=42">👤</a>',
+  );
+});
+
+test('user pages keep the group heading with its first person', () => {
+  const rows = [
+    row({ username: 'one' }),
+    row({ username: 'two' }),
+    row({ username: 'three', group_name: 'Агро · 1 курс · 1 группа', course: '1 курс' }),
+  ];
+  const pages = renderUserPages(rows, 4);
+  assert.equal(pages.length, 2);
+  assert.match(pages[0], /^<i>Экономика · 2 курс · 3 группа<\/i>\n<code>@one<\/code>/);
+  assert.match(pages[0], /@two/);
+  assert.match(pages[1], /^<i>Агро · 1 курс · 1 группа<\/i>\n<code>@three<\/code>/);
+  assert.deepEqual(renderUserPages([], 10), ['Пока никого.']);
 });
