@@ -7,6 +7,7 @@ import { getGroup } from '../lib/schedule.js';
 import { featureState, listBetaTesters } from '../lib/features.js';
 import { sendScheduleWidget } from '../lib/scheduleWidget.js';
 import { isTelegramAdmin } from '../lib/admins.js';
+import { describeError } from '../lib/errors.js';
 import { backgroundSync } from '../lib/ssaaSync.js';
 import { runBroadcast } from '../lib/broadcast.js';
 import { clearLegacyPins } from '../lib/live.js';
@@ -34,26 +35,40 @@ const FUNCTION_BUDGET_MS = 27_000;
 // в секунду на бота, MAX — до 30 запросов в секунду: 6 потоков с запасом.
 const SEND_CONCURRENCY = 6;
 
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
 async function tg(method, payload) {
   return fetch(`${TELEGRAM_API}/${method}`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(payload),
+    // Зависший запрос съел бы бюджет функции — обрываем через 8 секунд.
+    signal: AbortSignal.timeout(8000),
   });
 }
 
 async function sendTelegramMessage(chatId, text, replyMarkup) {
-  const resp = await tg('sendMessage', {
+  const body = {
     chat_id: chatId, text, parse_mode: 'HTML', link_preview_options: { is_disabled: true }, reply_markup: replyMarkup,
-  });
+  };
+  let resp;
+  try {
+    resp = await tg('sendMessage', body);
+  } catch (error) {
+    // Один сетевой сбой на 170 сообщений — обычное дело (ECONNRESET,
+    // таймаут). Повторяем через паузу, чтобы человек не остался без рассылки.
+    console.warn('sendMessage network error, retrying:', describeError(error));
+    await sleep(800);
+    resp = await tg('sendMessage', body);
+  }
   if (resp.ok) {
     const data = await resp.json().catch(() => ({}));
     return { ok: true, messageId: data.result?.message_id };
   }
   // Кастомные эмодзи недоступны (нет Premium у владельца) — шлём с обычными.
   if (resp.status === 400 && hasCustomEmoji(text)) return sendTelegramMessage(chatId, stripCustomEmoji(text), replyMarkup);
-  const body = await resp.text();
-  console.error('sendMessage failed:', resp.status, body);
+  const bodyText = await resp.text();
+  console.error('sendMessage failed:', resp.status, bodyText);
   // 403 — бот заблокирован/удалён из чата, 400 — чата нет: повтор не поможет.
   return { ok: false, retry: resp.status === 429 || resp.status >= 500 };
 }
@@ -201,7 +216,7 @@ async function processSubscriber(sub, opts) {
     return { sent, error: null };
   } catch (e) {
     console.error(`processSubscriber failed for ${logIdColumn}=${sub.id} (chat ${chatId}):`, e);
-    return { sent: 0, error: e.message || String(e) };
+    return { sent: 0, error: describeError(e) };
   }
 }
 
