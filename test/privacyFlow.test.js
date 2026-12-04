@@ -60,11 +60,21 @@ test('first /start asks for consent and does not show the menu', async (t) => {
   const env = setup(t);
   await env.send('/start');
   const reply = env.calls.filter((call) => call.method === 'sendMessage').at(-1);
-  assert.match(reply.payload.text, /Согласие на обработку данных/);
+  assert.match(reply.payload.text, /соглашаетесь с/);
+  assert.match(reply.payload.text, /t\.me\/test_bot\?start=policy/);
   assert.equal(env.state.consent, undefined);
   assert.equal(env.state.pendingStart, '');
   const buttons = reply.payload.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
-  assert.deepEqual(buttons, ['consent:yes', 'privacy:consent']);
+  assert.deepEqual(buttons, ['consent:yes']);
+});
+
+test('the policy deep link opens the text without asking consent first', async (t) => {
+  const env = setup(t);
+  await env.send('/start policy');
+  const reply = env.calls.filter((call) => call.method === 'sendMessage').at(-1);
+  assert.match(reply.payload.text, /ПОЛИТИКА ОБРАБОТКИ ДАННЫХ/);
+  const back = reply.payload.reply_markup.inline_keyboard.flat().at(-1);
+  assert.equal(back.callback_data, 'consent:show');
 });
 
 test('delete needs the full command with the own nick', async (t) => {
