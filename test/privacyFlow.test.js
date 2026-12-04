@@ -94,7 +94,7 @@ test('the policy deep link opens the text without asking consent first', async (
 });
 
 test('consent_reset shows the consent screen again', async (t) => {
-  const env = setup(t, { consent: '2026-12-05' });
+  const env = setup(t, { consent: '2026-12-05', consentVersion: 3 });
   await env.send('/consent_reset');
   assert.equal(env.state.consent, undefined);
   const reply = env.calls.filter((call) => call.method === 'sendMessage').at(-1);
@@ -113,7 +113,7 @@ test('without consent any button leads to the consent screen', async (t) => {
 });
 
 test('delete needs the full command with the own nick', async (t) => {
-  const env = setup(t, { consent: '2026-12-05' });
+  const env = setup(t, { consent: '2026-12-05', consentVersion: 3 });
   await env.send('/delete_me');
   assert.match(env.calls.at(-1).payload.text, /\/delete_me @nick/);
   assert.equal(env.deleted(), false);

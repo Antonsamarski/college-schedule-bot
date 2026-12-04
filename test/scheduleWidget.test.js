@@ -160,7 +160,7 @@ test('HTML switches from today to week, a weekday and the next page', async () =
 
 test('beta panel opens, switches tabs and edits the same Telegram message', async (t) => {
   const pool = getPool();
-  const user = { id: 41, telegram_id: 42, username: null, group_id: 7, timezone: 'Europe/Samara', subgroup: null, state: { consent: '2026-12-05' } };
+  const user = { id: 41, telegram_id: 42, username: null, group_id: 7, timezone: 'Europe/Samara', subgroup: null, state: { consent: '2026-12-05', consentVersion: 3 } };
   let tester = true;
   t.mock.method(pool, 'query', async (sql, params) => {
     if (sql.includes('FROM feature_flags')) return { rows: [] };
