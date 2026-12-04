@@ -4,12 +4,12 @@ import { createBot } from '../lib/bot.js';
 import { getPool } from '../lib/db.js';
 import { clearFlagCache } from '../lib/features.js';
 
-const user = (state = {}) => ({
+const user = (state = {}, over = {}) => ({
   id: 1, platform: 'telegram', telegram_id: 42, username: 'nick',
-  group_id: 7, timezone: 'Europe/Samara', subgroup: null, state,
+  group_id: 7, timezone: 'Europe/Samara', subgroup: null, state, ...over,
 });
 
-function setup(t, initial = {}) {
+function setup(t, initial = {}, over = {}) {
   const pool = getPool();
   const state = { ...initial };
   let deleted = false;
@@ -17,7 +17,7 @@ function setup(t, initial = {}) {
     if (statement.includes('DELETE FROM users')) { deleted = true; return { rows: [] }; }
     if (statement.includes('DELETE FROM beta_testers')) return { rows: [] };
     if (statement.includes('UPDATE invites')) return { rows: [] };
-    if (statement.includes('FROM users')) return { rows: [user({ ...state })] };
+    if (statement.includes('FROM users')) return { rows: [user({ ...state }, over)] };
     if (statement.includes('UPDATE users SET state = jsonb_set')) return { rows: [] };
     if (statement.includes('UPDATE users SET state = $1')) {
       const next = JSON.parse(params[0]);
@@ -58,16 +58,22 @@ function setup(t, initial = {}) {
   return { calls, state, send, deleted: () => deleted };
 }
 
-test('first /start asks for consent and does not show the menu', async (t) => {
+test('menu asks for consent only after the group is chosen', async (t) => {
   const env = setup(t);
   await env.send('/start');
   const reply = env.calls.filter((call) => call.method === 'sendMessage').at(-1);
   assert.match(reply.payload.text, /соглашаетесь с/);
   assert.match(reply.payload.text, /t\.me\/test_bot\?start=policy/);
   assert.equal(env.state.consent, undefined);
-  assert.equal(env.state.pendingStart, '');
   const buttons = reply.payload.reply_markup.inline_keyboard.flat().map((b) => b.callback_data);
   assert.deepEqual(buttons, ['consent:yes']);
+});
+
+test('without a group there is no consent screen yet', async (t) => {
+  const env = setup(t, {}, { group_id: null });
+  await env.send('/start');
+  const reply = env.calls.filter((call) => call.method === 'sendMessage').at(-1);
+  assert.doesNotMatch(reply.payload.text, /соглашаетесь с/);
 });
 
 test('the policy deep link opens the text without asking consent first', async (t) => {
