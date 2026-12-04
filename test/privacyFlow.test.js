@@ -20,7 +20,9 @@ function setup(t, initial = {}) {
     if (statement.includes('FROM users')) return { rows: [user({ ...state })] };
     if (statement.includes('UPDATE users SET state = jsonb_set')) return { rows: [] };
     if (statement.includes('UPDATE users SET state = $1')) {
-      Object.assign(state, JSON.parse(params[0]));
+      const next = JSON.parse(params[0]);
+      for (const key of Object.keys(state)) delete state[key];
+      Object.assign(state, next);
       return { rows: [] };
     }
     if (statement.includes('UPDATE users SET username')) return { rows: [] };
@@ -75,6 +77,14 @@ test('the policy deep link opens the text without asking consent first', async (
   assert.match(reply.payload.text, /ПОЛИТИКА ОБРАБОТКИ ДАННЫХ/);
   const back = reply.payload.reply_markup.inline_keyboard.flat().at(-1);
   assert.equal(back.callback_data, 'consent:show');
+});
+
+test('consent_reset shows the consent screen again', async (t) => {
+  const env = setup(t, { consent: '2026-12-05' });
+  await env.send('/consent_reset');
+  assert.equal(env.state.consent, undefined);
+  const reply = env.calls.filter((call) => call.method === 'sendMessage').at(-1);
+  assert.match(reply.payload.text, /соглашаетесь с/);
 });
 
 test('delete needs the full command with the own nick', async (t) => {
