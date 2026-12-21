@@ -61,12 +61,13 @@ test('webhook subscription preserves the URL and existing update types', async (
 test('widget query receives beta schedule only from the requesting private chat', async (t) => {
   const pool = getPool();
   let betaAllowed = false;
+  let consentVersion = 2;
   const sql = [];
   t.mock.method(pool, 'query', async (statement) => {
     sql.push(statement);
     if (statement.includes('FROM feature_flags')) return { rows: [] };
     if (statement.includes('FROM beta_testers')) return { rows: betaAllowed ? [{}] : [] };
-    if (statement.includes('FROM users')) return { rows: [{ group_id: 7, timezone: 'Europe/Samara', subgroup: null }] };
+    if (statement.includes('FROM users')) return { rows: [{ group_id: 7, timezone: 'Europe/Samara', subgroup: null, state: { consent:true, consentVersion } }] };
     if (statement.includes('FROM groups')) return { rows: [{ id: 7, name: 'Группа 7' }] };
     if (statement.includes('FROM terms')) return { rows: [{ id: 8, date_start: '2026-09-01' }] };
     if (statement.includes('FROM lessons')) return { rows: [{ subject: 'Механика', time_start: '08:00', time_end: '09:30' }] };
@@ -94,12 +95,16 @@ test('widget query receives beta schedule only from the requesting private chat'
   assert.equal(sql.some((statement) => statement.includes('FROM users')), false);
   betaAllowed = true;
   await bot.handleUpdate({ update_id: 2, widget_query: { ...event, data: 'schedule:w' } });
-  assert.equal(answers[1].d.length, 7);
-  assert.equal(answers[1].r, 'w');
-  await bot.handleUpdate({ update_id: 3, widget_query: { ...event, data: 'schedule:d0:0' } });
-  assert.equal(answers[2].l[0][2], 'Механика');
-  await bot.handleUpdate({ update_id: 4, widget_query: { ...event, chat: { type: 'group', id: -1 }, data: 'schedule:t:0' } });
-  assert.match(answers[3].err, /личном чате/);
+  assert.match(answers[1].err, /согласие/);
+  assert.equal(sql.some((statement) => statement.includes('FROM lessons')), false);
+  consentVersion = 3;
+  await bot.handleUpdate({ update_id: 3, widget_query: { ...event, data: 'schedule:w' } });
+  assert.equal(answers[2].d.length, 7);
+  assert.equal(answers[2].r, 'w');
+  await bot.handleUpdate({ update_id: 4, widget_query: { ...event, data: 'schedule:d0:0' } });
+  assert.equal(answers[3].l[0][2], 'Механика');
+  await bot.handleUpdate({ update_id: 5, widget_query: { ...event, chat: { type: 'group', id: -1 }, data: 'schedule:t:0' } });
+  assert.match(answers[4].err, /личном чате/);
 });
 
 test('HTML switches from today to week, a weekday and the next page', async () => {

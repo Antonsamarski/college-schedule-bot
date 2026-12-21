@@ -1,10 +1,11 @@
 import { timingSafeEqual } from 'node:crypto';
 import { Api } from 'grammy';
 import { query } from '../lib/db.js';
-import { buildTodayDigest, buildTomorrowDigest } from '../lib/digest.js';
+import { buildTodayDigest, buildTomorrowDigest, isTermStartNotice } from '../lib/digest.js';
 import { nowInTimezone, minutesOf } from '../lib/time.js';
 import { getGroup } from '../lib/schedule.js';
 import { featureState, listBetaTesters } from '../lib/features.js';
+import { hasCurrentConsent } from '../lib/privacy.js';
 import { sendScheduleWidget } from '../lib/scheduleWidget.js';
 import { isTelegramAdmin } from '../lib/admins.js';
 import { describeError } from '../lib/errors.js';
@@ -188,10 +189,12 @@ async function replacePreviousDigest(sub, { table, chatId, platform }, messageId
 
 async function processSubscriber(sub, opts) {
   const { chatId, logTable, logIdColumn, platform, maxTo } = opts;
+  if (opts.requireCurrentConsent && !hasCurrentConsent(sub)) return { sent: 0, error: null };
   if (!sub.group_id) return { sent: 0, error: null };
 
   try {
-    const { hhmm, dateKey } = nowInTimezone(sub.timezone);
+    const localNow = nowInTimezone(sub.timezone);
+    const { hhmm, dateKey } = localNow;
     let sent = 0;
 
     for (const kind of ['evening', 'morning']) {
@@ -200,8 +203,14 @@ async function processSubscriber(sub, opts) {
       if (!(await claim(logTable, logIdColumn, sub.id, dateKey, kind))) continue;
 
       try {
-        const text = kind === 'evening' ? await buildTomorrowDigest(sub) : await buildTodayDigest(sub);
-        const widget = logTable === 'sent_log' ? await tryWidgetDigest(sub, chatId, kind, text) : null;
+        const digestOptions = { termNoticeBeta: opts.termNoticeBeta, localNow };
+        const text = kind === 'evening' ? await buildTomorrowDigest(sub, digestOptions) : await buildTodayDigest(sub, digestOptions);
+        if (!text) {
+          await unclaim(logTable, logIdColumn, sub.id, dateKey, kind);
+          continue;
+        }
+        const widget = logTable === 'sent_log' && !(opts.termNoticeBeta && isTermStartNotice(text))
+          ? await tryWidgetDigest(sub, chatId, kind, text) : null;
         const result = widget || (platform === 'max' ? await sendMaxDigest(maxTo, text) : await sendTelegramMessage(chatId, text));
         if (result.ok) {
           sent++;
@@ -265,11 +274,25 @@ export default async function handler(req, res) {
     `SELECT * FROM group_chats WHERE group_id IS NOT NULL AND (morning_time IS NOT NULL OR evening_time IS NOT NULL)`
   );
 
+  const betaIds = new Set((await listBetaTesters().catch((error) => {
+    console.error('Cannot load term notice beta audience:', error.name);
+    return [];
+  })).filter((t) => t.platform === 'telegram').map((t) => Number(t.user_id)));
+  const privacyState = betaIds.size || users.some((u) => (u.platform || 'telegram') === 'telegram' && isTelegramAdmin(u.telegram_id))
+    ? await featureState('privacy').catch(() => 'beta')
+    : 'off';
   const jobs = [
-    ...users.map((u) => [u, {
-      chatId: u.telegram_id, platform: u.platform || 'telegram', maxTo: { userId: u.telegram_id },
-      logTable: 'sent_log', logIdColumn: 'user_id', table: 'users',
-    }]),
+    ...users.map((u) => {
+      const platform = u.platform || 'telegram';
+      const isAdmin = platform === 'telegram' && isTelegramAdmin(u.telegram_id);
+      const termNoticeBeta = platform === 'telegram' && (isAdmin || betaIds.has(Number(u.telegram_id)));
+      return [u, {
+        chatId: u.telegram_id, platform, maxTo: { userId: u.telegram_id },
+        logTable: 'sent_log', logIdColumn: 'user_id', table: 'users',
+        termNoticeBeta,
+        requireCurrentConsent: termNoticeBeta && (isAdmin || privacyState !== 'off'),
+      }];
+    }),
     ...groupChats.map((g) => [g, {
       chatId: g.chat_id, platform: g.platform || 'telegram', maxTo: { chatId: g.chat_id },
       logTable: 'group_chat_sent_log', logIdColumn: 'group_chat_id', table: 'group_chats',
