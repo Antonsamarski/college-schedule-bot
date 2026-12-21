@@ -6,7 +6,7 @@ import { nowInTimezone, minutesOf } from '../lib/time.js';
 import { getGroup } from '../lib/schedule.js';
 import { featureState, listBetaTesters } from '../lib/features.js';
 import { sendScheduleWidget } from '../lib/scheduleWidget.js';
-import { isTelegramAdmin, OWNER_TELEGRAM_ID } from '../lib/admins.js';
+import { isTelegramAdmin } from '../lib/admins.js';
 import { describeError } from '../lib/errors.js';
 import { backgroundSync } from '../lib/ssaaSync.js';
 import { runBroadcast } from '../lib/broadcast.js';
@@ -193,7 +193,6 @@ async function processSubscriber(sub, opts) {
   try {
     const localNow = nowInTimezone(sub.timezone);
     const { hhmm, dateKey } = localNow;
-    const useBetaReminder = opts.useBetaReminder === true;
     let sent = 0;
 
     for (const kind of ['evening', 'morning']) {
@@ -202,7 +201,7 @@ async function processSubscriber(sub, opts) {
       if (!(await claim(logTable, logIdColumn, sub.id, dateKey, kind))) continue;
 
       try {
-        const options = useBetaReminder ? { betaTermNotice: true, localNow } : undefined;
+        const options = { scheduledTermNotice: true, localNow };
         const text = kind === 'evening' ? await buildTomorrowDigest(sub, options) : await buildTodayDigest(sub, options);
         if (!text) {
           await unclaim(logTable, logIdColumn, sub.id, dateKey, kind);
@@ -272,18 +271,10 @@ export default async function handler(req, res) {
     `SELECT * FROM group_chats WHERE group_id IS NOT NULL AND (morning_time IS NOT NULL OR evening_time IS NOT NULL)`
   );
 
-  // Opt in only the bot owner and registered testers. On lookup failure, leave
-  // other recipients on their existing behavior rather than failing the tick.
-  const betaReminders = new Set((await listBetaTesters().catch((error) => {
-    console.error('Cannot load term notice beta audience:', error.name);
-    return [];
-  })).map((row) => String(row.platform) + ':' + String(row.user_id)));
   const jobs = [
     ...users.map((u) => [u, {
       chatId: u.telegram_id, platform: u.platform || 'telegram', maxTo: { userId: u.telegram_id },
       logTable: 'sent_log', logIdColumn: 'user_id', table: 'users',
-      useBetaReminder: ((u.platform || 'telegram') === 'telegram' && String(u.telegram_id) === OWNER_TELEGRAM_ID) ||
-        betaReminders.has((u.platform || 'telegram') + ':' + String(u.telegram_id)),
     }]),
     ...groupChats.map((g) => [g, {
       chatId: g.chat_id, platform: g.platform || 'telegram', maxTo: { chatId: g.chat_id },

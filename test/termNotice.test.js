@@ -8,7 +8,7 @@ import { OWNER_TELEGRAM_ID } from '../lib/admins.js';
 const start = '2027-01-11';
 const base = { group_id: 1, timezone: 'Europe/Samara', morning_time: '07:00', evening_time: '20:00' };
 const local = (dateKey, weekdayIso) => ({ dateKey, weekdayIso });
-const opts = (dateKey, weekdayIso) => ({ localNow: local(dateKey, weekdayIso), betaTermNotice: true });
+const opts = (dateKey, weekdayIso) => ({ localNow: local(dateKey, weekdayIso), scheduledTermNotice: true });
 const notice = /Занятия начнутся 11 января/;
 
 test('only three days before and alternate Mondays before classes resume', () => {
@@ -17,7 +17,7 @@ test('only three days before and alternate Mondays before classes resume', () =>
   assert.equal(shouldSendTermNotice('2027-01-11', '2027-01-14'), true);
 });
 
-test('beta digest uses the local send date, one slot, and keeps normal class digests', async (t) => {
+test('scheduled digest uses the local send date, one slot, and keeps normal class digests', async (t) => {
   t.mock.method(pg.Pool.prototype, 'query', async (sql, params) => {
     if (sql.includes('date_start <= ')) return { rows: params[1] >= start ? [{ id: 1, date_start: start }] : [] };
     if (sql.includes('t.date_start > ')) return { rows: [{ id: 1, start, has_lessons: true }] };
@@ -33,7 +33,7 @@ test('beta digest uses the local send date, one slot, and keeps normal class dig
   assert.match(await buildTodayDigest(base, { localNow: local('2027-01-07', 4) }), notice);
 });
 
-test('cron suppresses only beta private holiday messages, keeps regular users and groups', async (t) => {
+test('cron limits term notices for testers, regular users, and group chats', async (t) => {
   const prior = Object.fromEntries(['CRON_SECRET', 'BOT_TOKEN', 'MAX_BOT_TOKEN', 'EMOJI_PACK'].map((k) => [k, process.env[k]]));
   t.after(() => { for (const [k,v] of Object.entries(prior)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
   process.env.CRON_SECRET = 'test-secret';
@@ -59,7 +59,6 @@ test('cron suppresses only beta private holiday messages, keeps regular users an
       { ...base, id: 4, telegram_id: Number(OWNER_TELEGRAM_ID), state: {} },
     ]};
     if (sql.startsWith('SELECT * FROM group_chats WHERE group_id')) return {rows: [{ ...base, id: 3, chat_id: -103 }]};
-    if (sql.startsWith('SELECT platform, user_id, added_at FROM beta_testers')) return {rows: [{platform:'telegram',user_id:101}]};
     if (sql.includes('date_start <= ')) return {rows: []};
     if (sql.includes('t.date_start > ')) return {rows: [{id:1,start,has_lessons:true}]};
     if (sql.startsWith('INSERT INTO sent_log') || sql.startsWith('INSERT INTO group_chat_sent_log')) {
@@ -80,13 +79,17 @@ test('cron suppresses only beta private holiday messages, keeps regular users an
     assert.deepEqual(output.errors, []);
     return output;
   };
-  assert.equal((await run()).sent, 2);
-  assert.deepEqual(targets.sort((a,b) => a-b), [-103,102]);
+  assert.equal((await run()).sent, 0);
+  assert.deepEqual(targets, []);
   targets.length = 0;
   t.mock.timers.setTime(new Date('2027-01-08T03:04:00Z').valueOf());
   assert.equal((await run()).sent, 4);
-  assert.equal(targets.filter((id) => id === 101).length, 1);
-  assert.equal(targets.filter((id) => id === Number(OWNER_TELEGRAM_ID)).length, 1);
+  const recipients = [-103, 101, 102, Number(OWNER_TELEGRAM_ID)].sort((a,b) => a-b);
+  assert.deepEqual(targets.sort((a,b) => a-b), recipients);
   assert.equal((await run()).sent, 0);
+  targets.length = 0;
+  t.mock.timers.setTime(new Date('2026-12-28T03:04:00Z').valueOf());
+  assert.equal((await run()).sent, 4);
+  assert.deepEqual(targets.sort((a,b) => a-b), recipients);
 });
 
