@@ -7,6 +7,7 @@ import { getGroup } from '../lib/schedule.js';
 import { featureState, listBetaTesters } from '../lib/features.js';
 import { sendScheduleWidget } from '../lib/scheduleWidget.js';
 import { isTelegramAdmin } from '../lib/admins.js';
+import { hasCurrentConsent } from '../lib/privacy.js';
 import { describeError } from '../lib/errors.js';
 import { backgroundSync } from '../lib/ssaaSync.js';
 import { runBroadcast } from '../lib/broadcast.js';
@@ -188,6 +189,7 @@ async function replacePreviousDigest(sub, { table, chatId, platform }, messageId
 
 async function processSubscriber(sub, opts) {
   const { chatId, logTable, logIdColumn, platform, maxTo } = opts;
+  if (opts.requireCurrentConsent && !hasCurrentConsent(sub)) return { sent: 0, error: null };
   if (!sub.group_id) return { sent: 0, error: null };
 
   try {
@@ -271,11 +273,25 @@ export default async function handler(req, res) {
     `SELECT * FROM group_chats WHERE group_id IS NOT NULL AND (morning_time IS NOT NULL OR evening_time IS NOT NULL)`
   );
 
+  // Match the separate Telegram beta's consent gate without changing ordinary subscribers.
+  const betaIds = new Set((await listBetaTesters().catch((error) => {
+    console.error('Cannot load privacy beta audience:', error.name);
+    return [];
+  })).filter((t) => t.platform === 'telegram').map((t) => String(t.user_id)));
+  const privacyState = betaIds.size
+    ? await featureState('privacy').catch(() => 'beta')
+    : 'off';
   const jobs = [
-    ...users.map((u) => [u, {
-      chatId: u.telegram_id, platform: u.platform || 'telegram', maxTo: { userId: u.telegram_id },
-      logTable: 'sent_log', logIdColumn: 'user_id', table: 'users',
-    }]),
+    ...users.map((u) => {
+      const platform = u.platform || 'telegram';
+      const isAdmin = platform === 'telegram' && isTelegramAdmin(u.telegram_id);
+      const betaPrivacy = platform === 'telegram' && betaIds.has(String(u.telegram_id)) && privacyState !== 'off';
+      return [u, {
+        chatId: u.telegram_id, platform, maxTo: { userId: u.telegram_id },
+        logTable: 'sent_log', logIdColumn: 'user_id', table: 'users',
+        requireCurrentConsent: isAdmin || betaPrivacy,
+      }];
+    }),
     ...groupChats.map((g) => [g, {
       chatId: g.chat_id, platform: g.platform || 'telegram', maxTo: { chatId: g.chat_id },
       logTable: 'group_chat_sent_log', logIdColumn: 'group_chat_id', table: 'group_chats',
