@@ -93,3 +93,10 @@ test('cron limits term notices for testers, regular users, and group chats', asy
   assert.deepEqual(targets.sort((a,b) => a-b), recipients);
 });
 
+test('scheduled holiday notice without a future term is silent but manual view still works', async (t) => {
+  t.mock.method(pg.Pool.prototype, 'query', async () => ({rows: []}));
+  assert.equal(await buildTodayDigest(base, opts('2027-01-01', 5)), null);
+  assert.equal(await buildTomorrowDigest(base, opts('2027-01-01', 5)), null);
+  assert.match(await buildTodayDigest(base, {localNow:local('2027-01-01',5)}), /Каникулы/);
+  assert.match(await buildTomorrowDigest(base, {localNow:local('2027-01-01',5)}), /Каникулы/);
+});
