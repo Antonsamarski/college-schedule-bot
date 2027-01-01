@@ -11,7 +11,7 @@ import { describeError } from '../lib/errors.js';
 import { backgroundSync } from '../lib/ssaaSync.js';
 import { runBroadcast } from '../lib/broadcast.js';
 import { clearLegacyPins } from '../lib/live.js';
-import { alertOwner, countAlertDay, maybeSendMorningSummary } from '../lib/ownerAlerts.js';
+import { alertOwner, countAlertDay, maybeSendMorningSummary, reportScheduleSync } from '../lib/ownerAlerts.js';
 import { loadEmojiPack, stripCustomEmoji, hasCustomEmoji } from '../lib/icons.js';
 import {
   maxEnabled, maxSend, maxDelete, ensureMaxSubscription, maxTokenFingerprint,
@@ -358,7 +358,7 @@ export default async function handler(req, res) {
     if (errors.length) problems.push(['Сбой рассылки', `Не отправлено подписчикам: ${errors.length}. Первая ошибка: ${escapeText(errors[0].error)}`]);
     if (skipped > 5) problems.push(['Рассылка не успела', `Не хватило времени на ${skipped} подписчиков — досылаются следующим тиком. Если повторяется, нужно ускорять.`]);
     if (typeof max === 'string' && max.startsWith('error')) problems.push(['MAX отвалился', escapeText(max)]);
-    if (preload && preload.errors > 3) problems.push(['Сайт ssaa.ru барахлит', `Ошибок загрузки расписания за тик: ${preload.errors}`]);
+    if (preload && await reportScheduleSync(preload)) await countAlertDay(dateKey);
     for (const [kind, text] of problems) {
       if (await alertOwner(kind, text)) await countAlertDay(dateKey);
     }
