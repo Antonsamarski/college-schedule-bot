@@ -171,6 +171,7 @@ test('beta panel opens, switches tabs and edits the same Telegram message', asyn
       else user.state = JSON.parse(params[0]);
       return { rows: [] };
     }
+    if (sql.startsWith('SELECT g.id,g.name')) return {rows:[{id:7,name:'Группа 7',known_period:true,overlapping_period:true,known_future:false}]};
     if (sql.includes('FROM groups')) return { rows: [{ id: 7, name: 'Группа 7' }] };
     if (sql.includes('FROM terms')) return { rows: [{ id: 8, name: 'Семестр', date_start: '2026-09-01' }] };
     if (sql.includes('FROM lessons')) return { rows: [{ subject: 'Механика', time_start: '08:00', weekday: 1 }] };
